@@ -36,7 +36,6 @@ Todo lo específico de cada proyecto (servidor, rutas, passwords) va en un fiche
 ```
 ~/.config/odoo-copydb/
 └── conf/
-    ├── _example.conf               # copia de la plantilla, para duplicarla
     ├── did_v18.conf
     └── delete_v18.conf             # uno por proyecto, chmod 600
 ```
@@ -44,9 +43,10 @@ Todo lo específico de cada proyecto (servidor, rutas, passwords) va en un fiche
 - La carpeta se **crea sola** (permisos `700`) la primera vez que ejecutas el comando, con un
   aviso que indica dónde está y que ahí van los `.conf`. Si falta el `.conf` de un proyecto,
   el error te dice la ruta exacta y el comando para crearlo.
-- Deja dentro una copia de la plantilla, `_example.conf`: para un proyecto nuevo se duplica
-  desde ahí (`cp _example.conf miproyecto.conf`). Si cambias la plantilla del repo, no se
-  actualiza sola; bórrala para que se vuelva a copiar.
+- Los proyectos nuevos se crean con `odoo-copydb --new <proyecto>`, que parte siempre de la
+  plantilla del repo (`conf/_example.conf`), así que nunca usas una copia desfasada. Las
+  versiones anteriores dejaban una copia `_example.conf` en esta carpeta: ya no se usa y
+  puedes borrarla.
 - Los `.conf` llevan passwords, así que no se suben a git. En un portátil nuevo hay que
   recrearlos (o copiarlos desde una copia segura).
 - `ODOO_COPYDB_CONF_DIR=/otra/carpeta` cambia la ubicación. También puedes pasar la ruta de un
@@ -55,17 +55,22 @@ Todo lo específico de cada proyecto (servidor, rutas, passwords) va en un fiche
 ### Añadir un proyecto (1 minuto)
 
 ```bash
-cd ~/.config/odoo-copydb/conf
-cp _example.conf miproyecto.conf     # (o duplica otro proyecto parecido)
-chmod 600 miproyecto.conf            # el script se niega a leerlo si no
-$EDITOR miproyecto.conf              # rellena la sección 1 (OBLIGATORIO)
-odoo-copydb miproyecto --dry-run        # ver la configuración resuelta
+odoo-copydb --new miproyecto                  # crea conf/miproyecto.conf con chmod 600
+$EDITOR ~/.config/odoo-copydb/conf/miproyecto.conf   # rellena lo marcado [obligatorio]
+odoo-copydb miproyecto --dry-run              # ver la configuración resuelta
 ```
 
-`conf/_example.conf` es la referencia: arriba lo **obligatorio** (descomentado) y debajo
-**todo lo opcional**, comentado y con su valor por defecto. Nada se deduce del nombre del
-fichero: el nombre del proyecto, las rutas y las carpetas de backup se escriben a mano.
-Ejemplos reales: `~/.config/odoo-copydb/conf/did_v18.conf` y `delete_v18.conf`.
+`--new` copia la plantilla y sustituye `miproyecto` por el nombre que le das: rellena
+`PROJECT_NAME` y propone rutas (`/opt/odoo/<proyecto>`, `$HOME/bbdd/<proyecto>`,
+`<proyecto>_filestore`…) que tienes que revisar. Si ya existe un `.conf` con ese nombre, no lo
+toca. Para partir de un proyecto parecido, cópialo con `cp` y haz `chmod 600` (el script se
+niega a leer un `.conf` con otros permisos).
+
+`conf/_example.conf` es la referencia. Está ordenado **por temas** (proyecto, SSH, docker
+compose, backups, filestore, dump/restore, después de restaurar), con cada `REMOTE_*` al lado
+de su `LOCAL_*`. Las variables descomentadas son obligatorias (`# [obligatorio]`); las
+comentadas son opcionales y muestran su valor por defecto. Nada se deduce del nombre del
+fichero: el nombre del proyecto, las rutas y las carpetas de backup están escritos en el `.conf`.
 
 ## Opciones
 
@@ -81,6 +86,7 @@ Ejemplos reales: `~/.config/odoo-copydb/conf/did_v18.conf` y `delete_v18.conf`.
 | `--no-space-check` | Salta la comprobación de espacio libre. |
 | `-n`, `--dry-run` | Muestra la configuración resuelta y sale sin ejecutar nada. |
 | `-l`, `--list` | Lista los proyectos disponibles. |
+| `--new PROYECTO` | Crea `PROYECTO.conf` desde la plantilla (chmod 600) y sale. Ver «Añadir un proyecto». |
 | `-h`, `--help` | Ayuda. |
 
 La ubicación de los `.conf` y la variable `ODOO_COPYDB_CONF_DIR` están en «Configuración».
@@ -152,8 +158,9 @@ Súbelo (`DUMP_JOBS=8`) solo en proyectos cuyo servidor lo aguante. El restore l
 ## Variables del `.conf`
 
 Un `.conf` es un fichero bash con variables (`NOMBRE="valor"`; las listas, `POST_SCRIPTS=("a" "b")`).
-`conf/_example.conf` las trae todas: las obligatorias descomentadas arriba, y las opcionales
-comentadas debajo con su valor por defecto. Para cambiar una opcional, descoméntala.
+`conf/_example.conf` las trae todas, agrupadas por temas en el mismo orden que estas tablas.
+Las obligatorias van descomentadas y las opcionales comentadas, con su valor por defecto. Para
+cambiar una opcional, descoméntala.
 
 Leyenda de la columna **Obligatoria**:
 
@@ -171,10 +178,10 @@ Leyenda de la columna **Obligatoria**:
 | `PROJECT_NAME` | **Sí** | — | Nombre del proyecto. Es el sufijo de los backups (`AAAA-MM-DD_HH-MM_<PROJECT_NAME>.tar.gz`) y lo que se usa para rotarlos. Solo letras, números, `_ . -`. | `"did_v18"` |
 | `SSH_HOST` | **Sí** | — | IP o nombre del servidor de producción. | `"51.91.104.112"` |
 | `SSH_USER` | **Sí** | — | Usuario SSH. | `"ubuntu"` |
+| `SSH_PORT` | No | `22` | Puerto SSH. | `1022` |
 | `SSH_PASS` | **Una de** | — | Password SSH (usa `sshpass`). | `"secreto"` |
 | `SSH_KEY` | **Una de** | — | Clave privada. Tiene prioridad sobre el password. | `"~/.ssh/id_ed25519"` |
 | `SSH_PASS_CMD` | **Una de** | — | Comando que imprime el password (para no guardarlo en el fichero). | `"pass show odoo/did"` |
-| `SSH_PORT` | No | `22` | Puerto SSH. | `1022` |
 
 ### Carpetas de docker compose
 
@@ -182,14 +189,14 @@ Leyenda de la columna **Obligatoria**:
 |---|---|---|---|---|
 | `REMOTE_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en el servidor, donde está `prod.yaml`. | `"/opt/odoo/did_v18"` |
 | `LOCAL_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en tu máquina, donde está `devel.yaml`. Debe existir. | `"/opt/odoo/did_v18"` |
+| `REMOTE_DB` | No | `prod` | BBDD de origen en el servidor. | `"prod"` |
+| `LOCAL_DB` | No | `devel` | BBDD de destino. **Se borra y se recrea.** | `"devel"` |
 | `REMOTE_COMPOSE_FILE` | No | `prod.yaml` | Fichero compose del servidor. Vacío (`""`) = no pasa `-f` y compose usa su fichero por defecto. | `"prod.yaml"` |
 | `LOCAL_COMPOSE_FILE` | No | `devel.yaml` | Fichero compose local. | `"devel.yaml"` |
 | `REMOTE_COMPOSE_BIN` | No | `docker compose` | Comando compose del servidor. | `"docker-compose"` |
 | `LOCAL_COMPOSE_BIN` | No | `docker compose` | Comando compose local. | `"docker-compose"` |
 | `REMOTE_SERVICE` | No | `odoo` | Servicio de compose que ejecuta `pg_dump`. | `"odoo"` |
 | `LOCAL_SERVICE` | No | `odoo` | Servicio de compose que ejecuta restore, update y neutralize. | `"odoo"` |
-| `REMOTE_DB` | No | `prod` | BBDD de origen en el servidor. | `"prod"` |
-| `LOCAL_DB` | No | `devel` | BBDD de destino. **Se borra y se recrea.** | `"devel"` |
 
 ### Carpetas de backups
 
@@ -197,8 +204,8 @@ Leyenda de la columna **Obligatoria**:
 |---|---|---|---|---|
 | `REMOTE_BACKUP_DIR` | **Sí** | — | Carpeta del servidor donde se genera el dump. Ruta **absoluta**; se crea con `mkdir -p`. | `"/home/ubuntu/backup-script"` |
 | `LOCAL_BACKUP_DIR` | **Sí** | — | Carpeta local donde se guardan los `.tar.gz`; se crea con `mkdir -p`. Admite `~` y `$HOME`. | `"$HOME/bbdd/did_v18"` |
-| `KEEP_LOCAL` | No | `2` | Backups a conservar en tu máquina (mínimo 1). | `3` |
 | `KEEP_REMOTE` | No | `1` | Backups a conservar en el servidor. `0` los borra todos al terminar, incluido el recién creado. | `0` |
+| `KEEP_LOCAL` | No | `2` | Backups a conservar en tu máquina (mínimo 1). | `3` |
 | `CHECK_SPACE` | No | `true` | Comprueba antes del dump que hay espacio libre (servidor y local). `--no-space-check` lo salta una vez. | `false` |
 
 ### Filestore (solo con `--filestore`)
@@ -208,15 +215,16 @@ Leyenda de la columna **Obligatoria**:
 | `REMOTE_FILESTORE` | **Con `--filestore`** | — | Carpeta del filestore en el servidor. Con barra final: copia el **contenido**. | `"/var/lib/docker/volumes/did_v18_filestore/_data/filestore/prod/"` |
 | `LOCAL_FILESTORE` | **Con `--filestore`** | — | Carpeta destino local. Se crea si no existe. Se sincroniza con `--delete`. | `"/var/lib/docker/volumes/did_v18_filestore/_data/filestore/devel"` |
 | `REMOTE_RSYNC_SUDO` | No | `true` | Usa `sudo rsync` en el servidor (hace falta si está en `/var/lib/docker`). Requiere sudo **sin password** para el usuario SSH. | `false` |
-| `LOCAL_RSYNC_SUDO` | No | `true` | Ejecuta el rsync local con `sudo` (te pide tu password). | `true` |
+| `LOCAL_RSYNC_SUDO` | No | `true` | Ejecuta el rsync local con `sudo` (te pide tu password, salvo que definas `LOCAL_SUDO_PASS`). | `true` |
+| `LOCAL_SUDO_PASS` | No | vacío | Tu password de sudo **local**, que se pasa a `sudo -S` para que no pregunte. Vacío = sudo lo pide por terminal. Queda en texto plano. | `"secreto"` |
 
 ### Dump y restore
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
 | `DUMP_FORMAT` | No | `dir` | `dir`: `pg_dump -Fd` + `pg_restore` (rápido). `sql`: SQL plano + `psql` (como los scripts antiguos). | `"sql"` |
-| `DUMP_JOBS` | No | `1` | Procesos paralelos del `pg_dump` **en producción**. Súbelo solo si el servidor lo aguanta. Solo formato `dir`. | `8` |
-| `RESTORE_JOBS` | No | `4` | Procesos paralelos del `pg_restore` en tu máquina. | `8` |
+| `DUMP_JOBS` | No | `1` | Procesos paralelos del `pg_dump` **en producción**. Súbelo solo si el servidor lo aguanta. Solo formato `dir`; con `sql` se ignora. | `8` |
+| `RESTORE_JOBS` | No | `4` | Procesos paralelos del `pg_restore` en tu máquina. Solo con backups en formato `dir`; los `sql` se cargan con `psql` en un proceso y lo ignoran. | `8` |
 | `COMPRESS_LEVEL` | No | `5` | Compresión de `pg_dump -Fd` (0-9). Solo formato `dir`. | `5` |
 | `PG_DUMP_OPTS` | No | vacío | Opciones extra para `pg_dump`. | `"--no-owner"` |
 | `PG_RESTORE_OPTS` | No | vacío | Opciones extra para `pg_restore`. | `"--no-owner"` |
@@ -242,9 +250,14 @@ leer/escribir root. Por eso los dos lados usan sudo por defecto:
 - `LOCAL_RSYNC_SUDO=true` → el rsync local corre con `sudo` (te pide tu password) y la
   carpeta destino se crea con `sudo mkdir -p`.
 
-Caso **locotoo**: el filestore remoto está en una carpeta normal del host con permisos de
-lectura (`/opt/odoo/filestore_v18/prod/`) → `REMOTE_RSYNC_SUDO=false`. Escribe la barra
-final en `REMOTE_FILESTORE`: copia el contenido de la carpeta.
+Para que no te pida el password local (por ejemplo, si lanzas el script y te vas), ponlo en
+`LOCAL_SUDO_PASS`: se entrega a `sudo -S` por stdin. Queda en texto plano dentro del `.conf`
+(que ya exige `chmod 600`). La alternativa sin password guardado es una regla `NOPASSWD` en
+sudoers para `rsync` y `mkdir`.
+
+Si el filestore remoto está en una carpeta normal del host que puede leer `SSH_USER` (p. ej.
+`/opt/odoo/filestore/prod/`), pon `REMOTE_RSYNC_SUDO=false`. Escribe la barra final en
+`REMOTE_FILESTORE`: copia el contenido de la carpeta.
 
 ## Autenticación
 

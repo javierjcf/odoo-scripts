@@ -22,9 +22,21 @@ EXAMPLE_CONF="$SCRIPT_DIR/conf/_example.conf"
 # (~/.config/odoo-copydb queda libre para otros datos del script en el futuro.)
 CONF_DIR="${ODOO_COPYDB_CONF_DIR:-$HOME/.config/odoo-copydb/conf}"
 
-log()  { printf '[%s] [+] %s\n' "$(date +%H:%M:%S)" "$*"; }
-warn() { printf '[%s] [!] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
-die()  { printf '[%s] [!] ERROR: %s\n' "$(date +%H:%M:%S)" "$*" >&2; exit 1; }
+# Mensajes: hora en azul; [+] verde, [!] amarillo, ERROR rojo. Solo hay color si la salida
+# es una terminal y no está definida NO_COLOR (así los logs redirigidos a fichero quedan limpios).
+# _msg FD COLOR_ETIQUETA ETIQUETA COLOR_MENSAJE MENSAJE
+_msg() {
+    local fd=$1 ctag=$2 tag=$3 cmsg=$4 msg=$5 t
+    t=$(date +%H:%M:%S)
+    if [[ -z ${NO_COLOR:-} && -t $fd ]]; then
+        printf '\e[34m[%s]\e[0m \e[%sm%s\e[0m \e[%sm%s\e[0m\n' "$t" "$ctag" "$tag" "$cmsg" "$msg" >&"$fd"
+    else
+        printf '[%s] %s %s\n' "$t" "$tag" "$msg" >&"$fd"
+    fi
+}
+log()  { _msg 1 '1;32' '[+]' '1' "$*"; }
+warn() { _msg 2 '1;33' '[!]' '33' "$*"; }
+die()  { _msg 2 '1;31' '[!] ERROR:' '1;31' "$*"; exit 1; }
 trap 'die "falló la línea $LINENO: $BASH_COMMAND"' ERR
 
 usage() {
@@ -41,25 +53,21 @@ Uso: ${0##*/} <proyecto|ruta.conf> [opciones]
       --no-space-check saltar la comprobación de espacio libre
   -n, --dry-run        mostrar la configuración resuelta y salir
   -l, --list           listar proyectos disponibles
+      --new PROYECTO   crear PROYECTO.conf desde la plantilla (chmod 600) y salir
   -h, --help           esta ayuda
 
 Configuraciones en: $CONF_DIR   (cámbialo con ODOO_COPYDB_CONF_DIR)
-Nuevo proyecto:     cp $CONF_DIR/_example.conf $CONF_DIR/miproyecto.conf
-                    chmod 600 $CONF_DIR/miproyecto.conf
+Plantilla:          $EXAMPLE_CONF
+Nuevo proyecto:     ${0##*/} --new miproyecto
 EOF
 }
 
-# Crea la carpeta de configuraciones si no existe (solo el propietario puede entrar) y deja
-# en ella una copia de la plantilla para duplicarla: cp _example.conf <proyecto>.conf
+# Crea la carpeta de configuraciones si no existe (solo el propietario puede entrar)
 ensure_conf_dir() {
     if [[ ! -d $CONF_DIR ]]; then
         mkdir -p -m 700 "$CONF_DIR"
         warn "No existía la carpeta de configuraciones; creada en: $CONF_DIR"
-        warn "Pon ahí un <proyecto>.conf por proyecto (chmod 600)."
-    fi
-    if [[ ! -e $CONF_DIR/_example.conf && -f $EXAMPLE_CONF ]]; then
-        cp "$EXAMPLE_CONF" "$CONF_DIR/_example.conf"
-        warn "Plantilla copiada a $CONF_DIR/_example.conf: duplícala con cp para crear un proyecto."
+        warn "Crea un proyecto con: ${0##*/} --new <proyecto>"
     fi
 }
 
@@ -72,48 +80,78 @@ list_projects() {
     return 0
 }
 
+# Crea <nombre>.conf a partir de la plantilla del repo, con chmod 600 y "miproyecto"
+# sustituido por el nombre (PROJECT_NAME y rutas de ejemplo).
+new_project() {
+    local name=$1 dest
+    # mismo formato que PROJECT_NAME; además lo hace seguro para sed
+    [[ $name =~ ^[A-Za-z0-9_.-]+$ ]] || die "Nombre de proyecto inválido '$name': solo letras, números, _ . -"
+    [[ -f $EXAMPLE_CONF ]] || die "No encuentro la plantilla: $EXAMPLE_CONF"
+    ensure_conf_dir
+    dest="$CONF_DIR/$name.conf"
+    [[ ! -e $dest ]] || die "Ya existe $dest"
+    install -m 600 "$EXAMPLE_CONF" "$dest"
+    sed -i "s/miproyecto/$name/g" "$dest"
+    log "Creado $dest (chmod 600)"
+    log "Rellénalo y pruébalo con: ${0##*/} $name --dry-run"
+    log "Para editarlo, copia y pega:"
+    # última línea: solo el comando, sin prefijo, para copiar y pegar tal cual
+    printf '%s %q\n' "${EDITOR:-nano}" "$dest"
+}
+
 # -----------------------------------------------------------------------------
-# Valores por defecto (el .conf los sobreescribe)
+# Valores por defecto (el .conf los sobreescribe). Mismo orden que conf/_example.conf
 # -----------------------------------------------------------------------------
+# 1. Proyecto
+PROJECT_NAME=""           # OBLIGATORIO: nombre del proyecto (sufijo de los backups)
+
+# 2. Servidor (SSH)
+SSH_HOST=""               # OBLIGATORIO
+SSH_USER=""               # OBLIGATORIO
 SSH_PORT=22
-SSH_KEY=""            # clave privada (si se define, tiene prioridad)
-SSH_PASS=""           # password (vía sshpass)
-SSH_PASS_CMD=""       # alternativa: comando que imprime el password
+SSH_PASS=""               # password (vía sshpass)
+SSH_KEY=""                # clave privada (si se define, tiene prioridad)
+SSH_PASS_CMD=""           # alternativa: comando que imprime el password
 
-REMOTE_COMPOSE_BIN="docker compose"
-REMOTE_COMPOSE_FILE="prod.yaml"
-REMOTE_SERVICE="odoo"
-REMOTE_DB="prod"
+# 3. Docker compose
 REMOTE_DOCKER_PATH=""     # OBLIGATORIO: carpeta con prod.yaml en el servidor
-REMOTE_FILESTORE=""       # obligatorio con --filestore
-REMOTE_RSYNC_SUDO=true    # rsync con sudo en remoto (filestore en /var/lib/docker)
-
-LOCAL_COMPOSE_BIN="docker compose"
-LOCAL_COMPOSE_FILE="devel.yaml"
-LOCAL_SERVICE="odoo"
-LOCAL_DB="devel"
 LOCAL_DOCKER_PATH=""      # OBLIGATORIO: carpeta con devel.yaml en local
-LOCAL_FILESTORE=""        # obligatorio con --filestore
-LOCAL_RSYNC_SUDO=true     # rsync con sudo en local (filestore en /var/lib/docker)
-LOCAL_SUDO_PASS=""        # Si está vación hace prompt del password local
-LOCAL_BACKUP_DIR=""       # OBLIGATORIO: carpeta local donde se guardan los backups
+REMOTE_DB="prod"
+LOCAL_DB="devel"
+REMOTE_COMPOSE_FILE="prod.yaml"
+LOCAL_COMPOSE_FILE="devel.yaml"
+REMOTE_COMPOSE_BIN="docker compose"
+LOCAL_COMPOSE_BIN="docker compose"
+REMOTE_SERVICE="odoo"
+LOCAL_SERVICE="odoo"
 
-DUMP_FORMAT="dir"         # dir = pg_dump -Fd + pg_restore | sql = pg_dump plano + psql
-DUMP_JOBS=1               # jobs del pg_dump EN PRODUCCIÓN (1 = no saturar el servidor)
-RESTORE_JOBS=4            # jobs del pg_restore en local
+# 4. Backups
+REMOTE_BACKUP_DIR=""      # OBLIGATORIO: carpeta del servidor donde se genera el dump (absoluta)
+LOCAL_BACKUP_DIR=""       # OBLIGATORIO: carpeta local donde se guardan los backups
+KEEP_REMOTE=1             # backups a conservar en remoto (0 = borrarlos todos al terminar)
+KEEP_LOCAL=2              # backups a conservar en local (>= 1)
+CHECK_SPACE=true
+
+# 5. Filestore
+REMOTE_FILESTORE=""       # OBLIGATORIO con --filestore / --only-filestore
+LOCAL_FILESTORE=""        # OBLIGATORIO con --filestore / --only-filestore
+REMOTE_RSYNC_SUDO=true    # rsync con sudo en remoto (filestore en /var/lib/docker)
+LOCAL_RSYNC_SUDO=true     # rsync con sudo en local (filestore en /var/lib/docker)
+LOCAL_SUDO_PASS=""        # password de sudo local; si está vacío, sudo lo pide por terminal
+
+# 6. Dump y restore
+DUMP_FORMAT="sql"         # dir = pg_dump -Fd + pg_restore | sql = pg_dump plano + psql
+DUMP_JOBS=1               # jobs del pg_dump EN PRODUCCIÓN (1 = no saturar). Solo DUMP_FORMAT=dir
+RESTORE_JOBS=4            # jobs del pg_restore en local. Solo backups dir (los sql van por psql, 1 proceso)
 COMPRESS_LEVEL=5          # solo formato dir
 PG_DUMP_OPTS=""
 PG_RESTORE_OPTS=""
 
+# 7. Después de restaurar
 RUN_UPDATE=true
-NEUTRALIZE=true
-POST_SCRIPTS=()           # scripts python (odoo shell), relativos a LOCAL_DOCKER_PATH
 POST_MODULES=()           # módulos a instalar (-i)
-
-KEEP_LOCAL=2              # backups a conservar en local (>= 1)
-KEEP_REMOTE=1             # backups a conservar en remoto (0 = borrarlos todos al terminar)
-CHECK_SPACE=true
-PROJECT_NAME=""           # OBLIGATORIO: nombre del proyecto (sufijo de los backups)
+POST_SCRIPTS=()           # scripts python (odoo shell), relativos a LOCAL_DOCKER_PATH
+NEUTRALIZE=true
 
 # -----------------------------------------------------------------------------
 # Argumentos
@@ -133,6 +171,8 @@ while (($#)); do
         --no-space-check)  OPT_SPACE=false ;;
         -n|--dry-run)      DRY_RUN=true ;;
         -l|--list)         list_projects; exit 0 ;;
+        --new)             [[ $# -ge 2 ]] || die "--new necesita un nombre de proyecto"
+                           new_project "$2"; exit 0 ;;
         -h|--help)         usage; exit 0 ;;
         -*)                die "Opción desconocida: $1 (usa --help)" ;;
         *) [[ -z $PROJECT_ARG ]] || die "Solo se admite un proyecto"; PROJECT_ARG=$1 ;;
@@ -160,7 +200,7 @@ load_config() {
     if   [[ -f $PROJECT_ARG ]];                then CONF_FILE=$(realpath "$PROJECT_ARG")
     elif [[ -f $CONF_DIR/$PROJECT_ARG.conf ]]; then CONF_FILE="$CONF_DIR/$PROJECT_ARG.conf"
     else die "No existe la configuración '$PROJECT_ARG'. Debe estar en: $CONF_DIR/$PROJECT_ARG.conf
-    Créala con:  cp $CONF_DIR/_example.conf $CONF_DIR/$PROJECT_ARG.conf && chmod 600 $CONF_DIR/$PROJECT_ARG.conf
+    Créala con:  ${0##*/} --new $PROJECT_ARG
     (proyectos existentes: --list)"
     fi
 
