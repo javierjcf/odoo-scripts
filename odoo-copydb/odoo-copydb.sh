@@ -91,7 +91,10 @@ new_project() {
     dest="$CONF_DIR/$name.conf"
     [[ ! -e $dest ]] || die "Ya existe $dest"
     install -m 600 "$EXAMPLE_CONF" "$dest"
-    sed -i "s/miproyecto/$name/g" "$dest"
+    # nombre del proyecto y ruta del README (escapando lo especial para sed: \ | &)
+    local readme="$SCRIPT_DIR/README.md"
+    readme=${readme//\\/\\\\}; readme=${readme//|/\\|}; readme=${readme//&/\\&}
+    sed -i -e "s/miproyecto/$name/g" -e "s|@README@|$readme|" "$dest"
     log "Creado $dest (chmod 600)"
     log "Rellénalo y pruébalo con: ${0##*/} $name --dry-run"
     log "Para editarlo, copia y pega:"
@@ -100,12 +103,11 @@ new_project() {
 }
 
 # -----------------------------------------------------------------------------
-# Valores por defecto (el .conf los sobreescribe). Mismo orden que conf/_example.conf
+# Valores por defecto (el .conf los sobreescribe). Mismas secciones que conf/_example.conf
 # -----------------------------------------------------------------------------
-# 1. Proyecto
-PROJECT_NAME=""           # OBLIGATORIO: nombre del proyecto (sufijo de los backups)
+PROJECT_NAME=""           # OBLIGATORIO: sufijo de los backups
 
-# 2. Servidor (SSH)
+# 1. Conexión al servidor
 SSH_HOST=""               # OBLIGATORIO
 SSH_USER=""               # OBLIGATORIO
 SSH_PORT=22
@@ -113,45 +115,46 @@ SSH_PASS=""               # password (vía sshpass)
 SSH_KEY=""                # clave privada (si se define, tiene prioridad)
 SSH_PASS_CMD=""           # alternativa: comando que imprime el password
 
-# 3. Docker compose
+# 2. Base de datos
 REMOTE_DOCKER_PATH=""     # OBLIGATORIO: carpeta con prod.yaml en el servidor
-LOCAL_DOCKER_PATH=""      # OBLIGATORIO: carpeta con devel.yaml en local
 REMOTE_DB="prod"
+LOCAL_DOCKER_PATH=""      # OBLIGATORIO: carpeta con devel.yaml en local
 LOCAL_DB="devel"
-REMOTE_COMPOSE_FILE="prod.yaml"
-LOCAL_COMPOSE_FILE="devel.yaml"
-REMOTE_COMPOSE_BIN="docker compose"
-LOCAL_COMPOSE_BIN="docker compose"
-REMOTE_SERVICE="odoo"
-LOCAL_SERVICE="odoo"
+DUMP_FORMAT="sql"         # sql = pg_dump plano + psql | dir = pg_dump -Fd + pg_restore
+# solo DUMP_FORMAT=dir (los backups sql se generan y cargan con un único proceso)
+DUMP_JOBS=1               # jobs del pg_dump EN PRODUCCIÓN (1 = no saturar)
+RESTORE_JOBS=4            # jobs del pg_restore en local (solo al restaurar backups dir)
+COMPRESS_LEVEL=5          # compresión del pg_dump -Fd
 
-# 4. Backups
+# 3. Backups
 REMOTE_BACKUP_DIR=""      # OBLIGATORIO: carpeta del servidor donde se genera el dump (absoluta)
-LOCAL_BACKUP_DIR=""       # OBLIGATORIO: carpeta local donde se guardan los backups
 KEEP_REMOTE=1             # backups a conservar en remoto (0 = borrarlos todos al terminar)
+LOCAL_BACKUP_DIR=""       # OBLIGATORIO: carpeta local donde se guardan los backups
 KEEP_LOCAL=2              # backups a conservar en local (>= 1)
 CHECK_SPACE=true
 
-# 5. Filestore
+# 4. Filestore
 REMOTE_FILESTORE=""       # OBLIGATORIO con --filestore / --only-filestore
 LOCAL_FILESTORE=""        # OBLIGATORIO con --filestore / --only-filestore
 REMOTE_RSYNC_SUDO=true    # rsync con sudo en remoto (filestore en /var/lib/docker)
 LOCAL_RSYNC_SUDO=true     # rsync con sudo en local (filestore en /var/lib/docker)
 LOCAL_SUDO_PASS=""        # password de sudo local; si está vacío, sudo lo pide por terminal
 
-# 6. Dump y restore
-DUMP_FORMAT="sql"         # dir = pg_dump -Fd + pg_restore | sql = pg_dump plano + psql
-DUMP_JOBS=1               # jobs del pg_dump EN PRODUCCIÓN (1 = no saturar). Solo DUMP_FORMAT=dir
-RESTORE_JOBS=4            # jobs del pg_restore en local. Solo backups dir (los sql van por psql, 1 proceso)
-COMPRESS_LEVEL=5          # solo formato dir
-PG_DUMP_OPTS=""
-PG_RESTORE_OPTS=""
-
-# 7. Después de restaurar
+# 5. Después de restaurar
 RUN_UPDATE=true
 POST_MODULES=()           # módulos a instalar (-i)
 POST_SCRIPTS=()           # scripts python (odoo shell), relativos a LOCAL_DOCKER_PATH
 NEUTRALIZE=true
+
+# Avanzado
+REMOTE_COMPOSE_FILE="prod.yaml"
+LOCAL_COMPOSE_FILE="devel.yaml"
+REMOTE_COMPOSE_BIN="docker compose"
+LOCAL_COMPOSE_BIN="docker compose"
+REMOTE_SERVICE="odoo"
+LOCAL_SERVICE="odoo"
+PG_DUMP_OPTS=""
+PG_RESTORE_OPTS=""
 
 # -----------------------------------------------------------------------------
 # Argumentos

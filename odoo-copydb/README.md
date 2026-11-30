@@ -56,21 +56,30 @@ Todo lo específico de cada proyecto (servidor, rutas, passwords) va en un fiche
 
 ```bash
 odoo-copydb --new miproyecto                  # crea conf/miproyecto.conf con chmod 600
-$EDITOR ~/.config/odoo-copydb/conf/miproyecto.conf   # rellena lo marcado [obligatorio]
+$EDITOR ~/.config/odoo-copydb/conf/miproyecto.conf   # rellena lo vacío y revisa el resto
 odoo-copydb miproyecto --dry-run              # ver la configuración resuelta
 ```
 
 `--new` copia la plantilla y sustituye `miproyecto` por el nombre que le das: rellena
-`PROJECT_NAME` y propone rutas (`/opt/odoo/<proyecto>`, `$HOME/bbdd/<proyecto>`,
-`<proyecto>_filestore`…) que tienes que revisar. Si ya existe un `.conf` con ese nombre, no lo
-toca. Para partir de un proyecto parecido, cópialo con `cp` y haz `chmod 600` (el script se
-niega a leer un `.conf` con otros permisos).
+`PROJECT_NAME`, propone rutas (`/opt/odoo/<proyecto>`, `$HOME/bbdd/<proyecto>`,
+`<proyecto>_filestore`…) y apunta en la cabecera a este README. Si ya existe un `.conf` con ese
+nombre, no lo toca. Para partir de un proyecto parecido, cópialo con `cp` y haz `chmod 600` (el
+script se niega a leer un `.conf` con otros permisos).
 
-`conf/_example.conf` es la referencia. Está ordenado **por temas** (proyecto, SSH, docker
-compose, backups, filestore, dump/restore, después de restaurar), con cada `REMOTE_*` al lado
-de su `LOCAL_*`. Las variables descomentadas son obligatorias (`# [obligatorio]`); las
-comentadas son opcionales y muestran su valor por defecto. Nada se deduce del nombre del
-fichero: el nombre del proyecto, las rutas y las carpetas de backup están escritos en el `.conf`.
+La plantilla (`conf/_example.conf`) va **por función**, en el orden en que trabaja el script:
+conexión → base de datos → backups → filestore → después de restaurar → avanzado. Dentro de
+cada sección:
+
+- `VAR="..."` (descomentada) es un **dato del proyecto**. Si está vacía (`""`), hay que
+  rellenarla; el script se para y dice cuál falta. Las variables clave que tienen valor por
+  defecto (`SSH_PORT`, `REMOTE_DB`, `LOCAL_DB`, `DUMP_FORMAT`, `KEEP_*`, `RUN_UPDATE`,
+  `NEUTRALIZE`…) también van descomentadas y con su valor escrito, para verlas y cambiarlas
+  sin más.
+- `#VAR="..."` (comentada) muestra el **valor por defecto** de algo que rara vez se cambia.
+  Descoméntala solo para cambiarlo.
+
+Las opciones exclusivas de `DUMP_FORMAT="dir"` (`DUMP_JOBS`, `RESTORE_JOBS`, `COMPRESS_LEVEL`)
+van en su propio bloque, debajo de `DUMP_FORMAT`.
 
 ## Opciones
 
@@ -147,20 +156,21 @@ Solo se tocan ficheros `*_<proyecto>.tar.gz`, así que varios proyectos pueden c
 la misma carpeta remota sin pisarse.
 
 ### Cuidar el servidor de producción
-`DUMP_JOBS` (por defecto **1**) son los procesos paralelos del `pg_dump` en producción.
+Con `DUMP_FORMAT="dir"`, `DUMP_JOBS` (por defecto **1**) son los procesos paralelos del `pg_dump` en producción.
 Súbelo (`DUMP_JOBS=8`) solo en proyectos cuyo servidor lo aguante. El restore local usa
 `RESTORE_JOBS` (por defecto 4), que no afecta a producción.
 
 ### Dos formatos de dump
-- `DUMP_FORMAT="dir"` (por defecto): `pg_dump -Fd` + `pg_restore -j`. Más rápido.
-- `DUMP_FORMAT="sql"`: SQL plano + `psql`, como los scripts antiguos de did/penacruz.
+- `DUMP_FORMAT="sql"` (por defecto): SQL plano + `psql`, como los scripts antiguos de did/penacruz.
+  Un único proceso; `DUMP_JOBS`, `RESTORE_JOBS` y `COMPRESS_LEVEL` se ignoran.
+- `DUMP_FORMAT="dir"`: `pg_dump -Fd -j` + `pg_restore -j`. Más rápido en BBDD grandes; es el
+  único formato que usa `DUMP_JOBS`, `RESTORE_JOBS` y `COMPRESS_LEVEL`.
 
 ## Variables del `.conf`
 
 Un `.conf` es un fichero bash con variables (`NOMBRE="valor"`; las listas, `POST_SCRIPTS=("a" "b")`).
-`conf/_example.conf` las trae todas, agrupadas por temas en el mismo orden que estas tablas.
-Las obligatorias van descomentadas y las opcionales comentadas, con su valor por defecto. Para
-cambiar una opcional, descoméntala.
+`conf/_example.conf` las trae todas, en las mismas secciones y orden que estas tablas (ver
+«Añadir un proyecto» para saber cuándo van comentadas y cuándo no).
 
 Leyenda de la columna **Obligatoria**:
 
@@ -171,7 +181,7 @@ Leyenda de la columna **Obligatoria**:
 | **Una de** | Elige una forma de autenticar entre las marcadas (ver «Autenticación»). Si no pones ninguna, se usa el agente o las claves por defecto de `ssh`. |
 | No | Opcional: si no la defines se usa el valor de la columna «Por defecto». |
 
-### Proyecto y conexión SSH
+### Proyecto y conexión al servidor
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
@@ -183,32 +193,35 @@ Leyenda de la columna **Obligatoria**:
 | `SSH_KEY` | **Una de** | — | Clave privada. Tiene prioridad sobre el password. | `"~/.ssh/id_ed25519"` |
 | `SSH_PASS_CMD` | **Una de** | — | Comando que imprime el password (para no guardarlo en el fichero). | `"pass show odoo/did"` |
 
-### Carpetas de docker compose
+### Base de datos
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
 | `REMOTE_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en el servidor, donde está `prod.yaml`. | `"/opt/odoo/did_v18"` |
-| `LOCAL_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en tu máquina, donde está `devel.yaml`. Debe existir. | `"/opt/odoo/did_v18"` |
 | `REMOTE_DB` | No | `prod` | BBDD de origen en el servidor. | `"prod"` |
+| `LOCAL_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en tu máquina, donde está `devel.yaml`. Debe existir. | `"/opt/odoo/did_v18"` |
 | `LOCAL_DB` | No | `devel` | BBDD de destino. **Se borra y se recrea.** | `"devel"` |
-| `REMOTE_COMPOSE_FILE` | No | `prod.yaml` | Fichero compose del servidor. Vacío (`""`) = no pasa `-f` y compose usa su fichero por defecto. | `"prod.yaml"` |
-| `LOCAL_COMPOSE_FILE` | No | `devel.yaml` | Fichero compose local. | `"devel.yaml"` |
-| `REMOTE_COMPOSE_BIN` | No | `docker compose` | Comando compose del servidor. | `"docker-compose"` |
-| `LOCAL_COMPOSE_BIN` | No | `docker compose` | Comando compose local. | `"docker-compose"` |
-| `REMOTE_SERVICE` | No | `odoo` | Servicio de compose que ejecuta `pg_dump`. | `"odoo"` |
-| `LOCAL_SERVICE` | No | `odoo` | Servicio de compose que ejecuta restore, update y neutralize. | `"odoo"` |
+| `DUMP_FORMAT` | No | `sql` | `sql`: SQL plano + `psql` (un proceso). `dir`: `pg_dump -Fd` + `pg_restore` (paralelo, más rápido en BBDD grandes). | `"dir"` |
 
-### Carpetas de backups
+Solo con `DUMP_FORMAT="dir"`:
+
+| Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
+|---|---|---|---|---|
+| `DUMP_JOBS` | No | `1` | Procesos paralelos del `pg_dump` **en producción**. Súbelo solo si el servidor lo aguanta. Solo formato `dir`; con `sql` se ignora. | `8` |
+| `RESTORE_JOBS` | No | `4` | Procesos paralelos del `pg_restore` en tu máquina. Solo con backups en formato `dir`; los `sql` se cargan con `psql` en un proceso y lo ignoran. | `8` |
+| `COMPRESS_LEVEL` | No | `5` | Compresión de `pg_dump -Fd` (0-9). Solo formato `dir`; con `sql` se ignora. | `5` |
+
+### Backups
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
 | `REMOTE_BACKUP_DIR` | **Sí** | — | Carpeta del servidor donde se genera el dump. Ruta **absoluta**; se crea con `mkdir -p`. | `"/home/ubuntu/backup-script"` |
-| `LOCAL_BACKUP_DIR` | **Sí** | — | Carpeta local donde se guardan los `.tar.gz`; se crea con `mkdir -p`. Admite `~` y `$HOME`. | `"$HOME/bbdd/did_v18"` |
 | `KEEP_REMOTE` | No | `1` | Backups a conservar en el servidor. `0` los borra todos al terminar, incluido el recién creado. | `0` |
+| `LOCAL_BACKUP_DIR` | **Sí** | — | Carpeta local donde se guardan los `.tar.gz`; se crea con `mkdir -p`. Admite `~` y `$HOME`. | `"$HOME/bbdd/did_v18"` |
 | `KEEP_LOCAL` | No | `2` | Backups a conservar en tu máquina (mínimo 1). | `3` |
 | `CHECK_SPACE` | No | `true` | Comprueba antes del dump que hay espacio libre (servidor y local). `--no-space-check` lo salta una vez. | `false` |
 
-### Filestore (solo con `--filestore`)
+### Filestore (solo con `--filestore` / `--only-filestore`)
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
@@ -217,17 +230,6 @@ Leyenda de la columna **Obligatoria**:
 | `REMOTE_RSYNC_SUDO` | No | `true` | Usa `sudo rsync` en el servidor (hace falta si está en `/var/lib/docker`). Requiere sudo **sin password** para el usuario SSH. | `false` |
 | `LOCAL_RSYNC_SUDO` | No | `true` | Ejecuta el rsync local con `sudo` (te pide tu password, salvo que definas `LOCAL_SUDO_PASS`). | `true` |
 | `LOCAL_SUDO_PASS` | No | vacío | Tu password de sudo **local**, que se pasa a `sudo -S` para que no pregunte. Vacío = sudo lo pide por terminal. Queda en texto plano. | `"secreto"` |
-
-### Dump y restore
-
-| Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
-|---|---|---|---|---|
-| `DUMP_FORMAT` | No | `dir` | `dir`: `pg_dump -Fd` + `pg_restore` (rápido). `sql`: SQL plano + `psql` (como los scripts antiguos). | `"sql"` |
-| `DUMP_JOBS` | No | `1` | Procesos paralelos del `pg_dump` **en producción**. Súbelo solo si el servidor lo aguanta. Solo formato `dir`; con `sql` se ignora. | `8` |
-| `RESTORE_JOBS` | No | `4` | Procesos paralelos del `pg_restore` en tu máquina. Solo con backups en formato `dir`; los `sql` se cargan con `psql` en un proceso y lo ignoran. | `8` |
-| `COMPRESS_LEVEL` | No | `5` | Compresión de `pg_dump -Fd` (0-9). Solo formato `dir`. | `5` |
-| `PG_DUMP_OPTS` | No | vacío | Opciones extra para `pg_dump`. | `"--no-owner"` |
-| `PG_RESTORE_OPTS` | No | vacío | Opciones extra para `pg_restore`. | `"--no-owner"` |
 
 ### Después de restaurar
 
@@ -239,6 +241,19 @@ Orden de ejecución: update-all → módulos → scripts → neutralize.
 | `POST_MODULES` | No | `()` | Módulos a instalar con `-i`. | `("web_environment_ribbon")` |
 | `POST_SCRIPTS` | No | `()` | Scripts python que se ejecutan con `odoo shell`; ruta relativa a `LOCAL_DOCKER_PATH`. Si no existe, avisa y sigue. | `("scripts/dev_set_user_passwords.py")` |
 | `NEUTRALIZE` | No | `true` | Ejecuta `odoo neutralize` (desactiva crons, correo saliente…). `--no-neutralize` lo salta una vez. | `false` |
+
+### Avanzado
+
+| Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
+|---|---|---|---|---|
+| `REMOTE_COMPOSE_FILE` | No | `prod.yaml` | Fichero compose del servidor. Vacío (`""`) = no pasa `-f` y compose usa su fichero por defecto. | `"prod.yaml"` |
+| `LOCAL_COMPOSE_FILE` | No | `devel.yaml` | Fichero compose local. | `"devel.yaml"` |
+| `REMOTE_COMPOSE_BIN` | No | `docker compose` | Comando compose del servidor. | `"docker-compose"` |
+| `LOCAL_COMPOSE_BIN` | No | `docker compose` | Comando compose local. | `"docker-compose"` |
+| `REMOTE_SERVICE` | No | `odoo` | Servicio de compose que ejecuta `pg_dump`. | `"odoo"` |
+| `LOCAL_SERVICE` | No | `odoo` | Servicio de compose que ejecuta restore, update y neutralize. | `"odoo"` |
+| `PG_DUMP_OPTS` | No | vacío | Opciones extra para `pg_dump`. | `"--no-owner"` |
+| `PG_RESTORE_OPTS` | No | vacío | Opciones extra para `pg_restore`. | `"--no-owner"` |
 
 ### Filestore y permisos (sudo)
 En casi todos los proyectos el filestore está en un volumen de docker
