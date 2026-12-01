@@ -38,6 +38,10 @@ log()  { _msg 1 '1;32' '[+]' '1' "$*"; }
 warn() { _msg 2 '1;33' '[!]' '33' "$*"; }
 die()  { _msg 2 '1;31' '[!] ERROR:' '1;31' "$*"; exit 1; }
 trap 'die "falló la línea $LINENO: $BASH_COMMAND"' ERR
+# Dump descomprimido en local: se borra al salir aunque algo falle (puede ocupar GB)
+EXTRACTED=""
+trap '[[ -z $EXTRACTED ]] || rm -rf -- "$EXTRACTED"' EXIT
+elapsed() { printf '%dm %02ds' $((SECONDS / 60)) $((SECONDS % 60)); }
 
 usage() {
     cat <<EOF
@@ -115,46 +119,46 @@ SSH_PASS=""               # password (vía sshpass)
 SSH_KEY=""                # clave privada (si se define, tiene prioridad)
 SSH_PASS_CMD=""           # alternativa: comando que imprime el password
 
-# 2. Base de datos
+# 2. Docker (Doodba)
 REMOTE_DOCKER_PATH=""     # OBLIGATORIO: carpeta con prod.yaml en el servidor
-REMOTE_DB="prod"
 LOCAL_DOCKER_PATH=""      # OBLIGATORIO: carpeta con devel.yaml en local
+REMOTE_COMPOSE_FILE="prod.yaml"   # "" = sin -f (fichero por defecto de compose)
+LOCAL_COMPOSE_FILE="devel.yaml"
+REMOTE_COMPOSE_BIN="docker compose"
+LOCAL_COMPOSE_BIN="docker compose"
+REMOTE_SERVICE="odoo"
+LOCAL_SERVICE="odoo"
+
+# 3. Base de datos
+REMOTE_DB="prod"
 LOCAL_DB="devel"
 DUMP_FORMAT="sql"         # sql = pg_dump plano + psql | dir = pg_dump -Fd + pg_restore
+PG_DUMP_OPTS=""
 # solo DUMP_FORMAT=dir (los backups sql se generan y cargan con un único proceso)
 DUMP_JOBS=1               # jobs del pg_dump EN PRODUCCIÓN (1 = no saturar)
 RESTORE_JOBS=4            # jobs del pg_restore en local (solo al restaurar backups dir)
 COMPRESS_LEVEL=5          # compresión del pg_dump -Fd
+PG_RESTORE_OPTS=""
 
-# 3. Backups
+# 4. Backups
 REMOTE_BACKUP_DIR=""      # OBLIGATORIO: carpeta del servidor donde se genera el dump (absoluta)
 KEEP_REMOTE=1             # backups a conservar en remoto (0 = borrarlos todos al terminar)
 LOCAL_BACKUP_DIR=""       # OBLIGATORIO: carpeta local donde se guardan los backups
 KEEP_LOCAL=2              # backups a conservar en local (>= 1)
 CHECK_SPACE=true
 
-# 4. Filestore
+# 5. Filestore
 REMOTE_FILESTORE=""       # OBLIGATORIO con --filestore / --only-filestore
 LOCAL_FILESTORE=""        # OBLIGATORIO con --filestore / --only-filestore
 REMOTE_RSYNC_SUDO=true    # rsync con sudo en remoto (filestore en /var/lib/docker)
 LOCAL_RSYNC_SUDO=true     # rsync con sudo en local (filestore en /var/lib/docker)
 LOCAL_SUDO_PASS=""        # password de sudo local; si está vacío, sudo lo pide por terminal
 
-# 5. Después de restaurar
+# 6. Después de restaurar
 RUN_UPDATE=true
 POST_MODULES=()           # módulos a instalar (-i)
 POST_SCRIPTS=()           # scripts python (odoo shell), relativos a LOCAL_DOCKER_PATH
-NEUTRALIZE=true
-
-# Avanzado
-REMOTE_COMPOSE_FILE="prod.yaml"
-LOCAL_COMPOSE_FILE="devel.yaml"
-REMOTE_COMPOSE_BIN="docker compose"
-LOCAL_COMPOSE_BIN="docker compose"
-REMOTE_SERVICE="odoo"
-LOCAL_SERVICE="odoo"
-PG_DUMP_OPTS=""
-PG_RESTORE_OPTS=""
+NEUTRALIZE=true           # odoo neutralize solo existe desde Odoo 16
 
 # -----------------------------------------------------------------------------
 # Argumentos
@@ -287,7 +291,9 @@ needs_ssh()     { ! $FROM_LOCAL || [[ $COPY_FILESTORE == true ]]; }
 human()         { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 B"; }
 
 print_summary() {
-    local auth origen
+    local auth origen djobs="" rjobs=""
+    # los jobs solo existen en formato dir
+    if [[ $DUMP_FORMAT == dir ]]; then djobs=" (jobs=$DUMP_JOBS)"; rjobs=", restore jobs=$RESTORE_JOBS"; fi
     if $ONLY_FILESTORE; then
         cat <<EOF
 ================================================================
@@ -304,7 +310,7 @@ EOF
     elif [[ -n $SSH_PASS || -n $SSH_PASS_CMD ]]; then auth="password (sshpass)"
     else auth="ssh por defecto (agente/claves)"; fi
     if $FROM_LOCAL; then origen="backup local $(basename "$LOCAL_ARCHIVE")"
-    else origen="dump remoto $DUMP_FORMAT (jobs=$DUMP_JOBS) -> $LOCAL_ARCHIVE"; fi
+    else origen="dump remoto $DUMP_FORMAT$djobs -> $LOCAL_ARCHIVE"; fi
     cat <<EOF
 ================================================================
   odoo-copydb  |  $PROJECT_NAME
@@ -312,7 +318,7 @@ EOF
   Origen   : $origen
   Remoto   : $SSH_USER@$SSH_HOST:$SSH_PORT  ($REMOTE_DOCKER_PATH, ${REMOTE_COMPOSE_FILE:-compose por defecto}, db=$REMOTE_DB)
   Auth     : $auth
-  Local    : $LOCAL_DOCKER_PATH  ($LOCAL_COMPOSE_FILE, db=$LOCAL_DB, restore jobs=$RESTORE_JOBS)
+  Local    : $LOCAL_DOCKER_PATH  ($LOCAL_COMPOSE_FILE, db=$LOCAL_DB$rjobs)
   Backups  : $LOCAL_BACKUP_DIR   (conserva: local=$KEEP_LOCAL, remoto=$KEEP_REMOTE)
   Filestore: $COPY_FILESTORE$([[ $COPY_FILESTORE == true ]] && echo "  ($REMOTE_FILESTORE -> $LOCAL_FILESTORE)")
   Después  : update-all=$RUN_UPDATE  neutralize=$NEUTRALIZE
@@ -360,30 +366,27 @@ EOF
 }
 
 remote_dump() {
-    log "Dump remoto de '$REMOTE_DB' (formato $DUMP_FORMAT, jobs=$DUMP_JOBS)..."
-    local item="$BACKUP_NAME"; [[ $DUMP_FORMAT == sql ]] && item="$BACKUP_NAME.sql"
+    local item dump compose="$REMOTE_COMPOSE_BIN $REMOTE_COMPOSE_OPT run --rm -T"
     # </dev/null en docker: evita que 'run' se coma el resto del script por stdin
     if [[ $DUMP_FORMAT == dir ]]; then
-        remote bash -s <<EOF
-set -euo pipefail
-mkdir -p "$REMOTE_BACKUP_DIR"
-cd "$REMOTE_DOCKER_PATH"
-$REMOTE_COMPOSE_BIN $REMOTE_COMPOSE_OPT run --rm -T -v "$REMOTE_BACKUP_DIR:/backup" $REMOTE_SERVICE pg_dump $PG_DUMP_OPTS -Fd -j $DUMP_JOBS -Z $COMPRESS_LEVEL -f "/backup/$item" "$REMOTE_DB" </dev/null
-cd "$REMOTE_BACKUP_DIR"
-tar -czf "$BACKUP_NAME.tar.gz" "$item"
-rm -rf "$item"
-EOF
+        log "Dump remoto de '$REMOTE_DB' (formato dir, jobs=$DUMP_JOBS)..."
+        item="$BACKUP_NAME"
+        dump="$compose -v \"$REMOTE_BACKUP_DIR:/backup\" $REMOTE_SERVICE pg_dump $PG_DUMP_OPTS -Fd -j $DUMP_JOBS -Z $COMPRESS_LEVEL -f \"/backup/$item\" \"$REMOTE_DB\" </dev/null"
     else
-        remote bash -s <<EOF
+        log "Dump remoto de '$REMOTE_DB' (formato sql)..."
+        item="$BACKUP_NAME.sql"
+        dump="$compose $REMOTE_SERVICE pg_dump $PG_DUMP_OPTS \"$REMOTE_DB\" </dev/null | grep -a -v '^doodba ' > \"$REMOTE_BACKUP_DIR/$item\""
+    fi
+    # el trap borra el dump sin comprimir también si algo falla: no deja GB sueltos en producción
+    remote bash -s <<EOF
 set -euo pipefail
 mkdir -p "$REMOTE_BACKUP_DIR"
+trap 'rm -rf "$REMOTE_BACKUP_DIR/$item"' EXIT
 cd "$REMOTE_DOCKER_PATH"
-$REMOTE_COMPOSE_BIN $REMOTE_COMPOSE_OPT run --rm -T $REMOTE_SERVICE pg_dump $PG_DUMP_OPTS "$REMOTE_DB" </dev/null | grep -a -v '^doodba ' > "$REMOTE_BACKUP_DIR/$item"
+$dump
 cd "$REMOTE_BACKUP_DIR"
 tar -czf "$BACKUP_NAME.tar.gz" "$item"
-rm -f "$item"
 EOF
-    fi
 }
 
 fetch_archive() {
@@ -400,6 +403,7 @@ extract_archive() {
     ITEM=$(tar -tzf "$LOCAL_ARCHIVE" | awk -F/ 'NR==1{print $1}')
     [[ -n $ITEM ]] || die "Archivo vacío o ilegible: $LOCAL_ARCHIVE"
     rm -rf "${LOCAL_BACKUP_DIR:?}/$ITEM"
+    EXTRACTED="$LOCAL_BACKUP_DIR/$ITEM"     # el trap EXIT lo borra si algo falla
     tar -xzf "$LOCAL_ARCHIVE" -C "$LOCAL_BACKUP_DIR"
     if [[ $ITEM == *.sql ]]; then
         RESTORE_FORMAT=sql
@@ -422,7 +426,7 @@ local_restore() {
     else
         lcompose run --rm -T "$LOCAL_SERVICE" psql -q "$LOCAL_DB" < "$LOCAL_BACKUP_DIR/$ITEM"
     fi
-    rm -rf "${LOCAL_BACKUP_DIR:?}/$ITEM"
+    rm -rf "${LOCAL_BACKUP_DIR:?}/$ITEM"; EXTRACTED=""
 }
 
 # sudo local: con LOCAL_SUDO_PASS la pasa por stdin; sin ella, pregunta por terminal
@@ -501,7 +505,7 @@ main() {
         setup_ssh
         preflight
         sync_filestore
-        log "HECHO :)  filestore de $PROJECT_NAME sincronizado en $LOCAL_FILESTORE"
+        log "HECHO :)  filestore de $PROJECT_NAME sincronizado en $LOCAL_FILESTORE ($(elapsed))"
         return 0
     fi
     mkdir -p "$LOCAL_BACKUP_DIR"
@@ -520,6 +524,6 @@ main() {
     post_restore
     lcompose start
     if ! $FROM_LOCAL; then rotate_backups; fi
-    log "HECHO :)  $LOCAL_DB restaurada desde $(basename "$LOCAL_ARCHIVE")"
+    log "HECHO :)  $LOCAL_DB restaurada desde $(basename "$LOCAL_ARCHIVE") en $(elapsed)"
 }
 main

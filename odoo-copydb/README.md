@@ -67,7 +67,7 @@ nombre, no lo toca. Para partir de un proyecto parecido, cópialo con `cp` y haz
 script se niega a leer un `.conf` con otros permisos).
 
 La plantilla (`conf/_example.conf`) va **por función**, en el orden en que trabaja el script:
-conexión → base de datos → backups → filestore → después de restaurar → avanzado. Dentro de
+conexión → docker → base de datos → backups → filestore → después de restaurar. Dentro de
 cada sección:
 
 - `VAR="..."` (descomentada) es un **dato del proyecto**. Si está vacía (`""`), hay que
@@ -78,8 +78,8 @@ cada sección:
 - `#VAR="..."` (comentada) muestra el **valor por defecto** de algo que rara vez se cambia.
   Descoméntala solo para cambiarlo.
 
-Las opciones exclusivas de `DUMP_FORMAT="dir"` (`DUMP_JOBS`, `RESTORE_JOBS`, `COMPRESS_LEVEL`)
-van en su propio bloque, debajo de `DUMP_FORMAT`.
+Las opciones exclusivas de `DUMP_FORMAT="dir"` (`DUMP_JOBS`, `RESTORE_JOBS`, `COMPRESS_LEVEL`,
+`PG_RESTORE_OPTS`) van en su propio bloque, debajo de `DUMP_FORMAT`.
 
 ## Opciones
 
@@ -112,7 +112,8 @@ La ubicación de los `.conf` y la variable `ODOO_COPYDB_CONF_DIR` están en «Co
 5. **Extracción**: detecta el formato del backup por su contenido (carpeta con `toc.dat`
    o `.sql`), así que puedes restaurar backups antiguos aunque hayas cambiado `DUMP_FORMAT`.
 6. **Restore**: para el compose local, `dropdb` + `createdb` y `pg_restore -j N` / `psql`.
-   La carpeta extraída se borra al terminar; solo se conserva el `.tar.gz`.
+   La carpeta extraída se borra al terminar (también si algo falla); solo se conserva el `.tar.gz`.
+   En el servidor pasa lo mismo: el dump sin comprimir se borra aunque falle el `pg_dump`.
 7. **Filestore** (solo con `--filestore`): `rsync -azh --delete`.
 8. **Post-restore**: update-all → módulos (`POST_MODULES`) → scripts python (`POST_SCRIPTS`)
    → `odoo neutralize`. Todo configurable por proyecto.
@@ -193,15 +194,27 @@ Leyenda de la columna **Obligatoria**:
 | `SSH_KEY` | **Una de** | — | Clave privada. Tiene prioridad sobre el password. | `"~/.ssh/id_ed25519"` |
 | `SSH_PASS_CMD` | **Una de** | — | Comando que imprime el password (para no guardarlo en el fichero). | `"pass show odoo/did"` |
 
-### Base de datos
+### Docker (Doodba)
 
 | Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
 |---|---|---|---|---|
 | `REMOTE_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en el servidor, donde está `prod.yaml`. | `"/opt/odoo/did_v18"` |
-| `REMOTE_DB` | No | `prod` | BBDD de origen en el servidor. | `"prod"` |
 | `LOCAL_DOCKER_PATH` | **Sí** | — | Carpeta del proyecto en tu máquina, donde está `devel.yaml`. Debe existir. | `"/opt/odoo/did_v18"` |
+| `REMOTE_COMPOSE_FILE` | No | `prod.yaml` | Fichero compose del servidor. Vacío (`""`) = no pasa `-f` y compose usa su fichero por defecto. | `"prod.yaml"` |
+| `LOCAL_COMPOSE_FILE` | No | `devel.yaml` | Fichero compose local. | `"devel.yaml"` |
+| `REMOTE_COMPOSE_BIN` | No | `docker compose` | Comando compose del servidor. | `"docker-compose"` |
+| `LOCAL_COMPOSE_BIN` | No | `docker compose` | Comando compose local. | `"docker-compose"` |
+| `REMOTE_SERVICE` | No | `odoo` | Servicio de compose que ejecuta `pg_dump`. | `"odoo"` |
+| `LOCAL_SERVICE` | No | `odoo` | Servicio de compose que ejecuta restore, update y neutralize. | `"odoo"` |
+
+### Base de datos
+
+| Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
+|---|---|---|---|---|
+| `REMOTE_DB` | No | `prod` | BBDD de origen en el servidor. | `"prod"` |
 | `LOCAL_DB` | No | `devel` | BBDD de destino. **Se borra y se recrea.** | `"devel"` |
 | `DUMP_FORMAT` | No | `sql` | `sql`: SQL plano + `psql` (un proceso). `dir`: `pg_dump -Fd` + `pg_restore` (paralelo, más rápido en BBDD grandes). | `"dir"` |
+| `PG_DUMP_OPTS` | No | vacío | Opciones extra para `pg_dump` (los dos formatos). | `"--no-owner"` |
 
 Solo con `DUMP_FORMAT="dir"`:
 
@@ -210,6 +223,7 @@ Solo con `DUMP_FORMAT="dir"`:
 | `DUMP_JOBS` | No | `1` | Procesos paralelos del `pg_dump` **en producción**. Súbelo solo si el servidor lo aguanta. Solo formato `dir`; con `sql` se ignora. | `8` |
 | `RESTORE_JOBS` | No | `4` | Procesos paralelos del `pg_restore` en tu máquina. Solo con backups en formato `dir`; los `sql` se cargan con `psql` en un proceso y lo ignoran. | `8` |
 | `COMPRESS_LEVEL` | No | `5` | Compresión de `pg_dump -Fd` (0-9). Solo formato `dir`; con `sql` se ignora. | `5` |
+| `PG_RESTORE_OPTS` | No | vacío | Opciones extra para `pg_restore`. Los backups `sql` se cargan con `psql` y lo ignoran. | `"--no-owner"` |
 
 ### Backups
 
@@ -240,20 +254,7 @@ Orden de ejecución: update-all → módulos → scripts → neutralize.
 | `RUN_UPDATE` | No | `true` | Ejecuta `click-odoo-update --update-all`. `--no-update` lo salta una vez. | `false` |
 | `POST_MODULES` | No | `()` | Módulos a instalar con `-i`. | `("web_environment_ribbon")` |
 | `POST_SCRIPTS` | No | `()` | Scripts python que se ejecutan con `odoo shell`; ruta relativa a `LOCAL_DOCKER_PATH`. Si no existe, avisa y sigue. | `("scripts/dev_set_user_passwords.py")` |
-| `NEUTRALIZE` | No | `true` | Ejecuta `odoo neutralize` (desactiva crons, correo saliente…). `--no-neutralize` lo salta una vez. | `false` |
-
-### Avanzado
-
-| Variable | Obligatoria | Por defecto | Qué hace | Ejemplo |
-|---|---|---|---|---|
-| `REMOTE_COMPOSE_FILE` | No | `prod.yaml` | Fichero compose del servidor. Vacío (`""`) = no pasa `-f` y compose usa su fichero por defecto. | `"prod.yaml"` |
-| `LOCAL_COMPOSE_FILE` | No | `devel.yaml` | Fichero compose local. | `"devel.yaml"` |
-| `REMOTE_COMPOSE_BIN` | No | `docker compose` | Comando compose del servidor. | `"docker-compose"` |
-| `LOCAL_COMPOSE_BIN` | No | `docker compose` | Comando compose local. | `"docker-compose"` |
-| `REMOTE_SERVICE` | No | `odoo` | Servicio de compose que ejecuta `pg_dump`. | `"odoo"` |
-| `LOCAL_SERVICE` | No | `odoo` | Servicio de compose que ejecuta restore, update y neutralize. | `"odoo"` |
-| `PG_DUMP_OPTS` | No | vacío | Opciones extra para `pg_dump`. | `"--no-owner"` |
-| `PG_RESTORE_OPTS` | No | vacío | Opciones extra para `pg_restore`. | `"--no-owner"` |
+| `NEUTRALIZE` | No | `true` | Ejecuta `odoo neutralize`, que solo existe desde Odoo 16 (desactiva crons, correo saliente…). `--no-neutralize` lo salta una vez. | `false` |
 
 ### Filestore y permisos (sudo)
 En casi todos los proyectos el filestore está en un volumen de docker
