@@ -117,7 +117,8 @@ La ubicación de los `.conf` y la variable `ODOO_COPYDB_CONF_DIR` están en «Co
 7. **Filestore** (solo con `--filestore`): `rsync -azh --delete`.
 8. **Post-restore**: update-all → módulos (`POST_MODULES`) → scripts python (`POST_SCRIPTS`)
    → `odoo neutralize`. Todo configurable por proyecto.
-9. **Arranca** el compose y **limpia** backups antiguos (remoto: `KEEP_REMOTE`, local: `KEEP_LOCAL`).
+9. **Levanta** el entorno (`docker compose up -d`: crea los contenedores que falten, p. ej. tras
+   un `invoke stop`) y **limpia** backups antiguos (remoto: `KEEP_REMOTE`, local: `KEEP_LOCAL`).
 
 La salida de cada comando (incluido el update-all) se ve por pantalla; no hay ficheros de log.
 

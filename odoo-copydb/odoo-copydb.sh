@@ -522,7 +522,10 @@ main() {
     local_restore
     if [[ $COPY_FILESTORE == true ]]; then sync_filestore; fi
     post_restore
-    lcompose start
+    # up -d y no start: start solo arranca contenedores que ya existen, y tras un
+    # 'down' (invoke stop) el de odoo no existe; up -d crea lo que falte
+    log "Levantando el entorno local (up -d)..."
+    lcompose up -d
     if ! $FROM_LOCAL; then rotate_backups; fi
     log "HECHO :)  $LOCAL_DB restaurada desde $(basename "$LOCAL_ARCHIVE") en $(elapsed)"
 }
